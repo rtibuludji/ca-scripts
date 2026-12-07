@@ -1,43 +1,32 @@
 # OpenSSL CA Scripts
 
-Bash helpers for creating a small OpenSSL root CA, intermediate CA, and leaf
-certificates. The layout and configuration are based on
+Bash helpers for creating an OpenSSL root CA, intermediate CA, and leaf
+certificates. The scripts support ECDSA and ML-DSA (post-quantum digital
+signatures). The CA layout and configuration are based on
 [Jamie Nguyen's OpenSSL CA guide](https://jamielinux.com/docs/openssl-certificate-authority/).
 
 > **Important:** This repository is a basic demonstration, not a production CA.
-> OpenSSL itself describes `openssl ca` as a sample application; it has no
-> database locking and is not designed for concurrent or high-volume issuance.
-> Review the limitations below before using these scripts with real identities
-> or services.
-
-## Current Algorithm Support
-
-The scripts currently generate RSA keys only: 4096-bit root and intermediate
-keys, and 2048-bit leaf keys. They also explicitly request SHA-256 in the
-certificate and CSR workflows. There is no algorithm-selection option, and
-these scripts do not currently support post-quantum cryptography (PQC).
-
-PQC migration should focus on **ML-DSA** for certificate and CSR signatures.
-**ML-KEM** is a key-encapsulation mechanism, not a signing algorithm, so it
-cannot replace a CA signing key. OpenSSL added ML-DSA and ML-KEM support in
-OpenSSL 3.5, but upgrading OpenSSL alone will not make this repository PQC-ready:
-the scripts, signature options, key-usage extensions, and relying-party
-compatibility all need to be tested. The development environment used for this
-review has OpenSSL 3.3.2 and does not expose either algorithm.
-
-See [PQC migration recommendations](#pqc-migration-recommendations) for a
-practical rework outline.
+> OpenSSL describes `openssl ca` as a sample application; it has no database
+> locking and is not designed for concurrent or high-volume issuance. Review
+> the limitations below before using these scripts with real identities or
+> services.
 
 ## Requirements
 
 - Bash
-- OpenSSL (the current RSA-based flow uses `openssl req`, `openssl ca`, and
-	`openssl verify`)
-- `tar` for certificate export
+- OpenSSL
+- GNU `tar` for certificate export
 
-Check which OpenSSL build is used by your shell with `openssl version -a`.
-Algorithm availability can vary by OpenSSL version, providers, and build
-configuration.
+ML-DSA requires OpenSSL 3.5 or later with ML-DSA support enabled. Check the
+version and available build details with:
+
+```bash
+openssl version -a
+```
+
+ECDSA uses the P-256, P-384, or P-521 curves. ML-DSA supports parameter sets
+44, 65, or 87 (ML-DSA-44, ML-DSA-65, or ML-DSA-87). ML-DSA is a signature
+algorithm; ML-KEM is a key-encapsulation mechanism and cannot sign certificates.
 
 ## Install
 
@@ -49,12 +38,8 @@ chmod +x install.sh
 ```
 
 Enter a **new, dedicated directory** when prompted, for example
-`$HOME/.local/ca-scripts`. The installer asks whether to create a CA named
-`default`; answer `n` if you want to create a named CA in the next step.
-
-Take care with an existing destination: answering `Y` to the installer's
-cleanup prompt recursively removes that directory before installing. Do not
-point it at a directory containing files you need.
+`$HOME/.local/ca-scripts`. The installer can create a default CA; answer `n` if
+you want to create one yourself using the examples below.
 
 Optionally add the installed scripts to your current shell's `PATH`:
 
@@ -68,121 +53,168 @@ shell profile if you want them in future sessions.
 
 ## Create a CA
 
-Create a root and intermediate CA named `development`:
+Create a root and intermediate CA using ML-DSA-65:
 
 ```bash
-setup-ca.sh development
+create-ca.sh development mldsa 65
 ```
 
-The scripts prompt for private-key passphrases, certificate validity, and
-distinguished-name fields. Store the passphrases securely. The CA directory is
-created beneath the install directory:
+This requires OpenSSL 3.5 or later with ML-DSA support. For an ECDSA P-384 CA,
+use:
 
-```text
-$CA_HOME/development/
-	root/
-		certs/ca.cert.pem
-		private/ca.key.pem
-	intermediate/
-		certs/intermediate.cert.pem
-		certs/ca-chain.cert.pem
-		private/intermediate.key.pem
+```bash
+create-ca.sh development ecdsa 384
 ```
+
+The script prompts for private-key passphrases, certificate validity, and
+distinguished-name fields. Store the passphrases securely. The CA is created
+under `$CA_HOME/development/mldsa/` or `$CA_HOME/development/ecdsa/`,
+respectively, with root and intermediate CA files under that directory.
+
+To create both algorithm types, each as an independent CA:
+
+```bash
+create-ca.sh development dual 384 65
+```
+
+This creates `$CA_HOME/development/ecdsa/` and
+`$CA_HOME/development/mldsa/`. They have separate keys and certificate chains;
+`dual` does not create a hybrid key or certificate. You issue certificates
+from either CA by selecting its algorithm in the next command.
 
 The private directories are restricted by the scripts, but filesystem
 permissions are not a substitute for protected backups or secure key custody.
 
-## Issue and Export a Certificate
+## Create and Use a Certificate
 
-Issue a leaf certificate using the `server_cert` profile:
-
-```bash
-create-certificate.sh development app01 server_cert
-```
-
-The third argument is an OpenSSL extension-section name. The included profiles
-are `server_cert` and `usr_cert`; omitting the argument defaults to
-`server_cert`. The script prompts for validity and CSR subject fields.
-
-To package the certificate, private key, and CA chain:
+Issue a server certificate named `app01` from the ML-DSA CA:
 
 ```bash
-export-certificate.sh development app01
+create-certificate.sh development mldsa app01 server_cert 65
 ```
 
-The resulting archive is
-`$CA_HOME/development/intermediate/certs/app01.tar`. It contains a private key;
-handle and transfer it as secret material. A tar archive is not encryption.
+For the ECDSA CA, issue an ECDSA P-384 certificate instead:
+
+```bash
+create-certificate.sh development ecdsa app01 server_cert 384
+```
+
+The arguments are `CA_NAME`, `ecdsa|mldsa`, `CERT_NAME`, optional certificate
+profile, and optional key size/parameter set. The certificate key defaults to
+ECDSA P-384 or ML-DSA-65 when the final argument is omitted. The included
+profiles are `server_cert` and `usr_cert`; the default profile is `server_cert`.
+You can also use another extension section defined in that CA's
+`intermediate/openssl.cnf`.
+
+The script prompts for key passphrase, certificate validity, and CSR subject
+fields, then signs and verifies the certificate. The resulting files are in:
+
+```text
+$CA_HOME/development/mldsa/intermediate/
+	certs/app01.cert.pem
+	private/app01.key.pem
+	csr/app01.csr.pem
+```
+
+To export the certificate, encrypted private key, and CA chain in a tar archive:
+
+```bash
+export-certificate.sh development mldsa app01
+```
+
+The archive is
+`$CA_HOME/development/mldsa/intermediate/certs/app01.tar`. It contains a
+private key; handle and transfer it as secret material. A tar archive is not
+encryption. Replace `mldsa` with `ecdsa` when exporting from the ECDSA CA.
+
+## Install a Certificate in Nginx
+
+This example uses ECDSA for broader TLS compatibility. Issue and export a
+certificate on the CA host:
+
+```bash
+create-certificate.sh development ecdsa app01 server_cert 384
+export-certificate.sh development ecdsa app01
+```
+
+Securely transfer `app01.tar` and the intermediate certificate
+(`$CA_HOME/development/ecdsa/intermediate/certs/intermediate.cert.pem`) to the
+Nginx host. The archive contains `app01.cert.pem`, the encrypted
+`app01.key.pem`, and `ca-chain.cert.pem`. On the Nginx host, create a protected
+directory, extract the archive, and add the intermediate certificate:
+
+```bash
+sudo install -d -o root -g root -m 700 /etc/nginx/tls/app01
+sudo tar -xpf /path/to/app01.tar -C /etc/nginx/tls/app01
+sudo install -o root -g root -m 644 /path/to/intermediate.cert.pem \
+  /etc/nginx/tls/app01/intermediate.cert.pem
+sudo sh -c 'cat /etc/nginx/tls/app01/app01.cert.pem \
+  /etc/nginx/tls/app01/intermediate.cert.pem \
+  > /etc/nginx/tls/app01/fullchain.pem'
+sudo chown root:root /etc/nginx/tls/app01/fullchain.pem
+sudo chmod 644 /etc/nginx/tls/app01/fullchain.pem
+sudo chmod 600 /etc/nginx/tls/app01/app01.key.pem
+```
+
+Nginx's `ssl_certificate` file must contain the leaf certificate followed by
+the intermediate certificate. Do not use the exported `ca-chain.cert.pem`
+directly for this: it contains the root first, followed by the intermediate.
+Keep the root CA certificate in client trust stores instead.
+
+Add these directives to the HTTPS `server` block in your Nginx configuration:
+
+```nginx
+listen 443 ssl;
+server_name app.example.com;
+ssl_certificate /etc/nginx/tls/app01/fullchain.pem;
+ssl_certificate_key /etc/nginx/tls/app01/app01.key.pem;
+ssl_password_file /etc/nginx/tls/app01/key-password;
+```
+
+The private key created by these scripts is encrypted. Provision
+`/etc/nginx/tls/app01/key-password` through a secret-management process; it
+must contain the key passphrase and be protected so only root can read it.
+Never commit it to source control. After updating the configuration, validate
+and reload Nginx:
+
+```bash
+sudo nginx -t
+sudo systemctl reload nginx
+```
+
+The included `server_cert` profile does not add a Subject Alternative Name
+(SAN), so Nginx may load the certificate but clients generally will not accept
+it for hostname verification. Add SAN support before using this for a real
+hostname. For ML-DSA certificates, verify that both the Nginx/OpenSSL build and
+the clients support ML-DSA certificates in TLS before deployment.
 
 ## Command Reference
 
 | Script | Arguments | Purpose |
 | --- | --- | --- |
-| `setup-ca.sh` | `CA_NAME` | Create the root/intermediate directory trees and certificates. |
-| `create-ca-root-key.sh` | `CA_NAME` | Generate the root RSA private key. |
-| `create-ca-root-cert.sh` | `CA_NAME` | Generate the self-signed root certificate. |
-| `create-ca-intermediate-key.sh` | `CA_NAME` | Generate the intermediate RSA private key. |
-| `create-ca-intermediate-cert.sh` | `CA_NAME` | Create and have the root sign the intermediate certificate. |
-| `create-certificate.sh` | `CA_NAME CERT_NAME [CERT_TYPE]` | Generate a leaf RSA key, CSR, and signed certificate. |
-| `export-certificate.sh` | `CA_NAME CERT_NAME` | Create a tar archive containing the leaf key and certificate chain. |
+| `create-ca.sh` | `CA_NAME [ecdsa KEY_LENGTH \| mldsa MLDSA_SET \| dual [ECDSA_LEN] [MLDSA_SET]]` | Create the root and intermediate CA trees. Defaults for dual mode are ECDSA P-384 and ML-DSA-65. |
+| `create-certificate.sh` | `CA_NAME ecdsa\|mldsa CERT_NAME [CERT_TYPE] [KEY_LENGTH]` | Generate a leaf key and CSR, then issue and verify the certificate using the selected CA. |
+| `export-certificate.sh` | `CA_NAME ecdsa\|mldsa CERT_NAME` | Create a tar archive containing the leaf key and certificate chain. |
 
-## Review Findings and Limitations
+Supported ECDSA curve sizes are `256`, `384`, and `521`. Supported ML-DSA
+parameter sets are `44`, `65`, and `87`.
 
-- **Overwrite prompts fail:** four scripts use `replace = "n"`, which Bash
-	treats as a command rather than an assignment. The overwrite path in the root
-	and intermediate key/certificate scripts will fail when the target file
-	already exists.
-- **Intermediate validity prompt is ignored:**
-	`create-ca-intermediate-cert.sh` asks for a number of days but issues the
-	certificate with a hard-coded 3650-day lifetime.
+## Limitations
+
 - **No Subject Alternative Name (SAN) handling:** the included server profile
-	has no SAN, and the CA configuration does not copy CSR extensions. Modern TLS
-	clients generally require SANs; do not assume the generated server
-	certificate will be accepted for a hostname.
-- **Destructive setup choices:** `setup-ca.sh` deletes an existing CA directory
-	after a `Y` response. Back up the entire CA directory before recreating it.
+  has no SAN, and CSR extensions are not copied. Modern TLS clients generally
+  require SANs; do not assume the generated server certificate will be accepted
+  for a hostname.
 - **CA database concurrency:** OpenSSL `ca` does not lock its text database.
-	Concurrent issuance against the same CA can corrupt state or produce
-	unpredictable results.
-- **RSA-only implementation:** key generation and signature-digest options are
-	hard-coded. The scripts do not provide algorithm negotiation or PQC support.
+  Concurrent issuance against the same CA can corrupt state or produce
+  unpredictable results.
+- **Interoperability:** ML-DSA certificate and TLS support varies among clients,
+  servers, operating systems, and certificate-management tools. Test the full
+  chain with the systems that will use it.
+- **Destructive CA recreation:** `create-ca.sh` asks before deleting an existing
+  CA tree. Back up the entire CA directory before confirming.
+- **Not production-ready:** this workflow does not provide the auditability,
+  access control, revocation operations, protected key storage, backups, or
+  concurrency controls expected of a production CA.
 
-These are review findings, not fixes applied by this README update. Test the
-workflow in a disposable directory before relying on it.
-
-## PQC Migration Recommendations
-
-1. **Keep key generation configurable.** Replace `genrsa` with a common key
-	 generation helper based on `openssl genpkey`, and define an explicit,
-	 allow-listed algorithm per root, intermediate, and leaf key. Preserve a
-	 deliberate private-key encryption and format policy.
-2. **Separate key type from signature policy.** Certificate subject keys and
-	 issuer signing keys are distinct choices. Make signing options conditional
-	 on the issuer algorithm: ML-DSA signs messages directly and should not be
-	 forced through the existing `-md sha256` path. Verify the exact `openssl
-	 req` and `openssl ca` behavior against the target OpenSSL release before
-	 enabling it.
-3. **Make extensions algorithm-aware.** Review `keyUsage` for each profile.
-	 Signing keys need `digitalSignature`; key-encipherment usage is not
-	 appropriate for an ML-DSA key. Add an explicit SAN workflow and keep CSR
-	 extension copying disabled unless each requested extension is safely
-	 validated and constrained by the CA.
-4. **Test interoperability, not just key generation.** Generate and verify a
-	 complete root/intermediate/leaf chain with the intended OpenSSL providers,
-	 then test it with every target TLS stack, operating system, device, and
-	 certificate-management tool. PQC algorithm availability does not guarantee
-	 X.509 or TLS ecosystem acceptance.
-5. **Treat ML-KEM separately.** Evaluate ML-KEM for key establishment in
-	 protocols that support it; it does not sign CSRs or certificates. A hybrid
-	 migration may be needed while clients and servers transition.
-6. **Use a CA service for production.** Before production use, replace the
-	 ad-hoc shell workflow and OpenSSL's sample CA database with a maintained CA
-	 system that supports auditability, access control, revocation, protected key
-	 storage, backups, and concurrency controls.
-
-Primary references: [OpenSSL ML-DSA documentation](https://docs.openssl.org/3.5/man7/EVP_PKEY-ML-DSA/),
-[OpenSSL ML-KEM documentation](https://docs.openssl.org/3.5/man7/EVP_PKEY-ML-KEM/),
-[OpenSSL `ca` command warnings](https://docs.openssl.org/3.5/man1/openssl-ca/),
-[NIST FIPS 204 (ML-DSA)](https://csrc.nist.gov/pubs/fips/204/final), and
-[NIST FIPS 203 (ML-KEM)](https://csrc.nist.gov/pubs/fips/203/final).
-
+Test the workflow in a disposable directory before relying on it.
